@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal: the remote page gets notifications and the webview zoom (used by the zoom hotkeys on macOS). No fs, shell or other IPC commands.",
+  "windows": ["main"],
+  "remote": { "urls": ["https://nebia-app.vercel.app/*"] },
+  "permissions": ["notification:default", "core:webview:allow-set-webview-zoom"]
+}

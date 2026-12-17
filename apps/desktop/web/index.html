@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Nebia</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <style>
+      :root { color-scheme: light dark; --bg: #f8fafc; --fg: #0f172a; --muted: #475569; --brand: #4f46e5; --ring: #cbd5e1; }
+      @media (prefers-color-scheme: dark) { :root { --bg: #0b1020; --fg: #f1f5f9; --muted: #94a3b8; --brand: #818cf8; --ring: #334155; } }
+      html, body { height: 100%; margin: 0; }
+      body { background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; display: grid; place-items: center; }
+      main { text-align: center; padding: 24px; max-width: 420px; }
+      .brand { font-size: 32px; font-weight: 700; letter-spacing: -0.02em; color: var(--brand); margin-bottom: 28px; }
+      .spinner { width: 36px; height: 36px; margin: 0 auto 20px; border: 3px solid var(--ring); border-top-color: var(--brand); border-radius: 50%; animation: spin 0.9s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+      p { margin: 0 0 8px; font-size: 16px; }
+      .hint { color: var(--muted); font-size: 14px; }
+      button { margin-top: 16px; font: inherit; font-size: 14px; padding: 8px 18px; border-radius: 8px; border: 1px solid var(--brand); background: var(--brand); color: #fff; cursor: pointer; }
+      button:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+      [hidden] { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <main role="status" aria-live="polite">
+      <div class="brand">Nebia</div>
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="msg"></p>
+      <div id="slow" hidden>
+        <p class="hint" id="hint"></p>
+        <button id="retry" type="button"></button>
+      </div>
+    </main>
+    <script>
+      (function () {
+        var vi = (navigator.language || "en").toLowerCase().indexOf("vi") === 0;
+        var T = vi
+          ? { msg: "Đang kết nối máy chủ…", hint: "Máy chủ đang khởi động, vui lòng chờ", retry: "Thử lại" }
+          : { msg: "Connecting to the server…", hint: "The server is starting up, please wait", retry: "Retry" };
+        document.documentElement.lang = vi ? "vi" : "en";
+        document.getElementById("msg").textContent = T.msg;
+        document.getElementById("hint").textContent = T.hint;
+        document.getElementById("retry").textContent = T.retry;
+
+        var target = window.__NEBIA_URL__;
+        var slow = document.getElementById("slow");
+        var done = false;
+
+        function probe() {
+          if (done || !target) return;
+          var ctrl = new AbortController();
+          var timer = setTimeout(function () { ctrl.abort(); }, 8000);
+          // no-cors: any HTTP answer resolves (opaque); only a network failure or timeout rejects.
+          fetch(target, { mode: "no-cors", cache: "no-store", signal: ctrl.signal })
+            .then(function () { clearTimeout(timer); go(); })
+            .catch(function () { clearTimeout(timer); setTimeout(probe, 2000); });
+        }
+        function go() {
+          if (done) return;
+          done = true;
+          window.location.replace(target);
+        }
+
+        setTimeout(function () { if (!done) slow.hidden = false; }, 20000);
+        document.getElementById("retry").addEventListener("click", function () {
+          slow.hidden = true;
+          setTimeout(function () { if (!done) slow.hidden = false; }, 20000);
+          probe();
+        });
+        probe();
+      })();
+    </script>
+  </body>
+</html>

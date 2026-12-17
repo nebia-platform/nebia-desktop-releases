@@ -1,0 +1,122 @@
+name: desktop-release
+# Registered on main so it can be run by hand (workflow_dispatch needs the file on the default branch).
+
+# Manual only (owner: CI minutes cost money, macOS minutes are billed 10x).
+# Never add push / pull_request triggers.
+# Publishes installers + latest.json (auto-update manifest) as assets of the GitHub
+# Release tagged `desktop-latest` in the release repo (variable DESKTOP_RELEASE_REPO,
+# default: this repo). The release repo must be PUBLIC, otherwise installed apps
+# cannot download updates (docs/infrastructure/desktop-app.md §4).
+on:
+  workflow_dispatch:
+    inputs:
+      app_url:
+        description: "Hosted Nebia app URL baked into the shell"
+        default: "https://nebia-app.vercel.app"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  RELEASE_REPO: ${{ vars.DESKTOP_RELEASE_REPO || github.repository }}
+  RELEASE_TAG: desktop-latest
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      release_id: ${{ steps.rel.outputs.release_id }}
+      release_owner: ${{ steps.rel.outputs.release_owner }}
+      release_name: ${{ steps.rel.outputs.release_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Preflight (fail early with a clear message)
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PASS: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TOKEN: ${{ github.token }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ -n "$KEY" ] || fail "Secret TAURI_SIGNING_PRIVATE_KEY is missing. Create the updater key pair (tauri signer generate) and store the private key as this secret. See docs/infrastructure/desktop-app.md section 4."
+          [ -n "$PASS" ] || fail "Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is missing (the password chosen when the key was generated). See docs/infrastructure/desktop-app.md section 4."
+          [ -n "$TOKEN" ] || fail "Secret DESKTOP_RELEASE_TOKEN is missing (a token with Contents: read and write on $RELEASE_REPO). See docs/infrastructure/desktop-app.md section 4."
+          if grep -q "REPLACE_WITH_NEBIA_UPDATER_PUBLIC_KEY" apps/desktop/src-tauri/tauri.conf.json; then
+            fail "plugins.updater.pubkey in apps/desktop/src-tauri/tauri.conf.json is still the placeholder. Put the PUBLIC key (nebia-updater.key.pub) there and commit it."
+          fi
+      - name: Create the release if it does not exist
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --repo "$RELEASE_REPO" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$RELEASE_REPO" \
+              --title "Nebia Desktop" \
+              --notes "Nebia desktop installers (unsigned by OS vendors; update manifest latest.json is signed with Nebia's own key). Install steps: docs/infrastructure/desktop-app.md."
+          fi
+          id=$(gh api "repos/$RELEASE_REPO/releases/tags/$RELEASE_TAG" --jq .id)
+          echo "release_id=$id" >> "$GITHUB_OUTPUT"
+          echo "release_owner=${RELEASE_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${RELEASE_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            args: "--target universal-apple-darwin --bundles app,dmg"
+            rust_targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          - os: windows-latest
+            args: "--bundles msi,nsis"
+            rust_targets: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      NEBIA_APP_URL: ${{ inputs.app_url }}
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - name: Point the updater at the release repo (CI copy of the config only)
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "apps/desktop/src-tauri/tauri.conf.json";
+            const c = JSON.parse(fs.readFileSync(p, "utf8"));
+            c.plugins.updater.endpoints = ["https://github.com/" + process.env.RELEASE_REPO + "/releases/download/" + process.env.RELEASE_TAG + "/latest.json"];
+            fs.writeFileSync(p, JSON.stringify(c, null, 2));
+          '
+      - name: Install CLI (standalone, outside the pnpm workspace)
+        shell: bash
+        working-directory: apps/desktop
+        run: npm install --no-audit --no-fund
+      - name: Generate icons from the Nebia brand icon (1024x1024 source)
+        shell: bash
+        working-directory: apps/desktop
+        run: npx tauri icon app-icon.png
+      - name: Build, sign the update, upload installers and latest.json
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          projectPath: apps/desktop
+          # GITHUB_REPOSITORY cannot be overridden on a runner: name the release repo through the action's inputs.
+          owner: ${{ needs.prepare.outputs.release_owner }}
+          repo: ${{ needs.prepare.outputs.release_name }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: ${{ matrix.args }}
